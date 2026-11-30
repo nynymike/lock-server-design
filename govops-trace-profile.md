@@ -85,9 +85,10 @@ Inside `trace`, relative to the base v0.2 claim:
 
 | Field | Change | Notes |
 |---|---|---|
-| `bundle_hash` | **[CONSTRAIN]** | As v0.2 (`sha256:` of the Cedar bundle). |
-| `policy_store_id` / `policy_store_version` | **[ADD]** | AuthZEN Policy Store identity/version — the keys the collector resolves `capability_id` against (§9). |
-| `policy_language` / `policy_language_version` | **[ADD]** | e.g. `cedar` / `4.4.0`. |
+| `bundle_hash` | **[CONSTRAIN]** | As v0.2 (`sha256:` plus lowercase hex), with its preimage fixed: it is the `package_digest` of the active policy store snapshot, as defined by the Policy Store Specification (`research/0101-policy-store-specification.md`, "Package digest"). It is not a hash of the `.cjar` archive bytes, which change when the archive is repacked. It identifies the exact policy store content that the PDP used. |
+| `policy_store_id` / `policy_store_version` | **[ADD]** | `policy_store.id` and `policy_store.version` from the policy store's `metadata.json` (Policy Store Specification). `policy_store_id` scopes capability resolution (§9). |
+| `policy_store_release_id` | **[ADD]** | Optional. `policy_store.release_id` from `metadata.json`. It distinguishes releases of the same version, which have different `bundle_hash` values. |
+| `policy_language` / `policy_language_version` | **[ADD]** | `policy_language` / `policy_language_version` from `metadata.json`, e.g. `cedar` / `4.4.0`. |
 | `enforcement_mode` | **[ADD, candidate]** | Adopt the v0.2 set (`enforce`/`advisory`/`silent`/`declared`) so a declared-but-unevaluated policy is representable honestly. Flagged in Alignment as a candidate; required if GovOps must distinguish enforced from declared. |
 
 ---
@@ -167,13 +168,24 @@ As with the decision kind, a record carries **exactly one** of `invocation` or `
 
 ## 9. Capability resolution — **[COLLECTOR-DERIVED, MVP-REQUIRED]**
 
-`capability_id` is **not** a signed field and must not be added to the record schema. Producers sign `(action, resource_type)` (§8); **the collector MUST resolve `capability_id`** from `(policy_store_id, policy_store_version, action, resource_type)` against a **versioned capability mapping that lives in the policy store** and store the result as `capability_resolution` outside the signed assertion.
+`capability_id` is **not** a signed field and must not be added to the record schema. Producers sign `(action, resource_type)` (§8); **the collector MUST resolve `capability_id`** from `(policy_store_id, action, resource_type)` against a **versioned capability mapping that the collector holds as reference data** and store the result as `capability_resolution` outside the signed assertion.
+
+The capability mapping is not part of the policy store, and producers and PDPs never read it. The collector holds it as reference data, like the catalog and organizational data in §13, and so:
+
+- Its entries are scoped by `policy_store_id`, because the same `(action, resource_type)` can mean different capabilities in different stores.
+- It is versioned by `mapping_version`. The collector resolves each record under the mapping version effective at the record's event time, as §13.7 requires for all reference data, and records that version in `capability_resolution`.
+- `capability_resolution` also records the record's `policy_store_version` and `bundle_hash`, so an analyst can tell which policy release made a decision. They do not select the mapping.
+- When the mapping has no entry for the signed facts, the result is `resolution_status` `unmapped`.
+
+**Canonical forms.** The collector matches `action` and `resource_type` by exact string comparison, so producers MUST sign them in a canonical form, and mapping entries MUST use the same form. For Cedar, `action` is the entity UID of the action in its text form, `Namespace::Action::"id"`, with no whitespace outside the quoted id, and the id escapes only the characters that Cedar requires to be escaped. `resource_type` is the Cedar entity type name, for example `Acme::Payment`. For other policy languages, the form is defined by the declared `policy_language`.
 
 **Capability resolution is an MVP requirement, not a deferred one.** The GovOps purpose — analyzing *what business capabilities* are being authorized and invoked, by whom, and at what rate — collapses without it: a raw `(action, resource_type)` pair like `(Acme::Action::"Pay", Acme::Payment)` is a Cedar implementation detail, not a governable business capability. Every MVP `AUTHORIZATION_DECISION` and `CAPABILITY_INVOKED` record the collector ingests MUST have `capability_resolution` attempted; when the mapping has no entry for the signed facts, the collector records that decision's `capability_ids: []` with a `resolution_status` of `unmapped` (feeding the "deprecated/unmapped capabilities" metric in §14) rather than silently dropping it.
 
 **Resolution is per decision, never per record.** For a singular `decision`/`invocation`, `capability_resolution` holds one result. For a batched `decisions[]`/`invocations[]`, the collector resolves **each entry independently** and keys the result back to the producer's `decision_id`/`invocation_id` — it MUST NOT compute one `capability_id` from the whole array. The result shape is a `results[]` list of `{ decision_id, capability_ids, resolution_status }` plus a shared `mapping_version`, preserving the decision↔capability association that a record-level `capability_ids` would destroy.
 
-The one schema-adjacent artifact GovOps adds is that **capability mapping** (an entry list of `{ action, resource_type, capability_id }` with a `mapping_version`), which is policy-store data, not record data. The mapping is the join key into the **capability catalog** (§13.6), which is where the business meaning lives.
+Capability resolution yields only the `capability_id`. A capability's business meaning, including its jurisdictions (§13.6), comes from the capability catalog, not from the capability mapping. The mapping carries no jurisdiction or legal-basis field.
+
+The one schema-adjacent artifact GovOps adds is that **capability mapping** (an entry list of `{ action, resource_type, capability_id }` with a `mapping_version`), which is collector reference data. It is neither record data nor policy store content, and how a collector stores and administers it is outside this profile. The mapping is the join key into the **capability catalog** (§13.6), which is where the business meaning lives.
 
 ---
 
@@ -279,13 +291,27 @@ Stored as `org_resolution: { sub_ref → {business_unit, team}, client_id → {a
 
 Each is stored as `{ value, source, confidence }`. They are reported separately — "cross-region use" (§14) is defined over a *specific pair* of these, never a collapsed single "region".
 
+**Region is not jurisdiction.** The four dimensions record where things are or happened. **Jurisdiction** (§13.6) records whose law the organization has determined applies when a capability is exercised. A capability that runs only in one country can still be subject to the law of another country whose residents' data it handles. The collector MUST NOT derive a jurisdiction from a region dimension, and MUST NOT derive a region from a jurisdiction.
+
 ### 13.6 Target-resource classification and the capability catalog
 
 Two versioned reference datasets give business meaning to the signed facts:
 
 **Target-resource classification** (keyed by resolved `resource_id`): `{ resource_domain, resource_owner, business_unit, data_classification, deployment_region, criticality }`. Exact resource identifiers are hashed / access-controlled; the classification is what analytics use.
 
-**Capability catalog** (keyed by `capability_id` from §9): `{ business_owner, business_function, risk_tier, data_sensitivity, regulated_scope, allowed_regions, expected_producer_roles, lifecycle_status }`. This is where a resolved `capability_id` becomes a governable business capability — `lifecycle_status` (e.g. `active`/`deprecated`/`retired`) and `expected_producer_roles` feed the §14 hygiene metrics.
+**Capability catalog** (keyed by `capability_id` from §9): `{ business_owner, business_function, risk_tier, data_sensitivity, regulated_scope, allowed_regions, jurisdictions, expected_producer_roles, lifecycle_status }`. This is where a resolved `capability_id` becomes a governable business capability — `lifecycle_status` (e.g. `active`/`deprecated`/`retired`) and `expected_producer_roles` feed the §14 hygiene metrics.
+
+**Jurisdictions.** `jurisdictions` is an optional array of lowercase ISO 3166-1 alpha-2 codes naming the jurisdictions whose law the organization has determined applies when the capability is exercised. It is the same field as the `x-jurisdictions` extension in the GovOps ACC capability catalogue format (`docs/standards/acc/acc-yaml-proposed-format.md` in the GovOps repository). Its relationship to the other fields is:
+
+- `jurisdictions` is distinct from `allowed_regions`, which constrains where the capability may run (§13.5), and from `regulated_scope`, which names frameworks such as PCI-DSS.
+- The catalog records the jurisdiction code only. The statute and provision that justify a listed code belong in the organization's control mapping, so the catalog does not go stale when a law is amended.
+- An absent `jurisdictions` means no determination has been made. An empty array is not a valid value.
+- The ACC catalogue names some of these fields differently (for example `geography` for where a capability runs). A deployment that uses an ACC catalogue maps its fields onto this catalog, and the mapping version is recorded as in §13.7.
+- ISO 3166-1 alpha-2 covers countries only. It cannot name EU-wide law or subnational law. This profile follows the resolution of that question in the Policy Store Specification and the ACC format.
+
+**Policy store jurisdictions.** A policy store may declare `governance.jurisdictions` in its `metadata.json` (Policy Store Specification, "Jurisdictions"), with the same codes and meaning, scoped to decisions made under that store. The collector reads it from the policy store release whose `package_digest` equals the record's `trace.policy.bundle_hash` and records it as `policy_jurisdictions`. A producer never signs it. If the collector does not hold that release, `policy_jurisdictions` is unavailable.
+
+The attribution quality (§13.8) of a jurisdiction value measures only the join that produced it: `correlated` when it was reached through `capability_id` or `bundle_hash`, and `unknown` when no catalog entry or store release was found. It says nothing about whether the organization's legal determination is correct.
 
 ### 13.7 Effective (versioned) vs current classification
 
@@ -351,6 +377,10 @@ Useful GovOps metrics (all over the invocation denominator unless noted), each f
 10. **Invocations lacking a runtime effect** — `CAPABILITY_INVOKED`(SUCCESS) with no correlated `RUNTIME_EFFECT` ÷ successful invocations.
 11. **Unknown sponsor / unknown owner** — invocations where `actor_context = unknown`, or `capability_id` has no catalog `business_owner` ÷ invocations.
 12. **Deprecated / unmapped capability use** — invocations whose `capability_id` is catalog-`deprecated`/`retired`, plus resolutions with `resolution_status = unmapped` (§9) ÷ invocations.
+13. **Invocations by jurisdiction** — counts grouped by each code in the capability's catalog `jurisdictions` (§13.6). An invocation counts once under every code listed, so the per-jurisdiction counts and shares can add up to more than the invocation total or 100%. Invocations whose capability has no `jurisdictions` are reported as a separate `not determined` group, never folded into another group.
+14. **Jurisdiction coverage gap** — invocations where the capability's catalog `jurisdictions` is not a subset of the `policy_jurisdictions` of the policy store release that the decision used (§13.6) ÷ invocations that can be assessed. An invocation is assessable only when both sets are available. The rest are reported as `not assessable`; they count neither as covered nor as a gap. The metric shows capabilities exercised under a policy store whose declared jurisdictions do not include all the jurisdictions the capability is subject to.
+
+Metrics 13 and 14 report an organizational determination, not an observed fact. They SHOULD state the catalog `mapping_version` and the policy store release used.
 
 Metrics 1–3 and 11 may be reported with an **attribution-quality cut** (e.g. counting only `verified`/`correlated`), and SHOULD state which quality threshold was applied so a reader knows whether an "autonomous share" is measured or inferred.
 
@@ -382,15 +412,15 @@ The Collector API does not define any cryptographic algorithm. It requires the p
 | 3 | Add `event_kind` discriminator + `trace.event` union | ADD | yes |
 | 4 | Expand `subject` string → object (`workload_id`/`workload_instance_id`/`human_sponsor`/`delegating_org`) | STRUCT | yes |
 | 5 | Add execution-correlation fields (`trace_execution_id`/`execution_authority`/epoch/parent/operation/session) | ADD | yes |
-| 6 | Extend `policy` (store id/version, language) ; `enforcement_mode` candidate | ADD | yes (mode: candidate) |
+| 6 | Extend `policy` (store id/version/release id, language; `bundle_hash` = policy store `package_digest`) ; `enforcement_mode` candidate | ADD | yes (mode: candidate) |
 | 7 | Add `producer_chain` + `parent_record_ids` (hash chain + causal edges) | ADD | yes |
 | 8 | MVP `event` payloads: singular `decision`/`invocation` (`{action, resource_type, outcome}`) by default, `decisions[]`/`invocations[]` with per-entry `decision_id` only for atomic batches | ADD | yes |
 | 9 | Full token context (`validation_at_decision`, `token_claims[]`, credential metadata) | ADD | later |
 | 10 | Lifecycle/identity/approval/signal event kinds (21 more) | ADD | later |
-| 11 | Capability resolution (policy-store mapping; `capability_id` collector-derived; resolution attempted for every MVP decision/invocation record) | ADD / COLLECTOR-DERIVED | **yes** |
+| 11 | Capability resolution (collector-held, versioned mapping scoped by `policy_store_id`; `capability_id` collector-derived; resolution attempted for every MVP decision/invocation record) | ADD / COLLECTOR-DERIVED | **yes** |
 | 12 | Producer Key Registry entry + Producer-Key Authorization Statement schemas | ADD (out-of-band) | yes |
 | 13 | Receipt-commitment profile (collector-internal; not required by the Collector API) | ADD (collector-side) | yes |
-| 14 | Analytics enrichment: token (`claims_at_decision` vs `current_token_state`), `session_correlation`, `actor_context`, versioned org/resource/capability reference data, four region dimensions, attribution quality, per-invocation projection | COLLECTOR-DERIVED | yes (full depth phased) |
+| 14 | Analytics enrichment: token (`claims_at_decision` vs `current_token_state`), `session_correlation`, `actor_context`, versioned org/resource/capability reference data, four region dimensions, jurisdiction (catalog and policy store), attribution quality, per-invocation projection | COLLECTOR-DERIVED | yes (full depth phased) |
 | 15 | GovOps metrics with explicit per-family denominators (authorization / invocation / observed-effect) | COLLECTOR-DERIVED | yes |
 | 16 | Cryptographic suite, genesis sentinel, identifier forms, and array limits stated by the profile (§15) | CONSTRAIN | yes |
 
@@ -462,6 +492,7 @@ The same decision as a GovOps record: claims nested under `trace`, an `event_kin
       "bundle_hash": "sha256:...",
       "policy_store_id": "https://example.org/policy-stores/payments",
       "policy_store_version": "1.2.3",
+      "policy_store_release_id": "2026-05-30-main-4f2a1c",
       "policy_language": "cedar",
       "policy_language_version": "4.4.0"
     },
@@ -521,6 +552,7 @@ Everything the collector computes lives in the Stored Record Envelope's `verific
     ],
     "policy_store_id": "https://example.org/policy-stores/payments",
     "policy_store_version": "1.2.3",
+    "bundle_hash": "sha256:...",
     "mapping_version": "3",
     "resolved_at": "2026-06-11T00:41:02.123Z"
   },
@@ -586,13 +618,23 @@ Everything the collector computes lives in the Stored Record Envelope's `verific
     "data_sensitivity": "confidential",
     "regulated_scope": ["PCI-DSS"],
     "allowed_regions": ["eu-west-1"],
+    "jurisdictions": ["ie", "us"],
     "expected_producer_roles": ["pdp", "payments-enforcement-point"],
     "lifecycle_status": "active"
+  },
+  "jurisdiction_resolution": {
+    "capability_jurisdictions": ["ie", "us"],
+    "policy_jurisdictions": ["ie", "us", "ke"],
+    "coverage": "covered",
+    "bundle_hash": "sha256:...",
+    "mapping_version": "catalog-2026-05",
+    "resolved_at": "2026-06-11T00:41:05.800Z",
+    "attribution_quality": "correlated"
   }
 }
 ```
 
-The record above carries a singular `decision`, so `capability_resolution.results` has a single entry with no `decision_id`; a batched `decisions[]` record would instead carry one result per `decision_id`, each resolved independently (§9). This is the point of §9 and §12: `capability_id`, `trust_tier`, the admission results, the receipt metadata, **and every §13 enrichment** are all **here**, not in the producer's signed record. The token enrichment keeps both the producer-signed `claims_at_decision` and the later collector-resolved `current_token_state` with their own provenance and timestamps (§13.1); the `sid` resolved from the token joins the action back through the session to the FIDO ceremony (§13.2); `actor_context` is *derived* from that evidence, not asserted by the workload (§13.3); organization, region, resource, and capability meaning come from versioned reference data (§13.4–§13.6); and each correlation carries an attribution quality (§13.8). A producer that tried to sign any of them would have the field ignored and the attempt flagged.
+The record above carries a singular `decision`, so `capability_resolution.results` has a single entry with no `decision_id`; a batched `decisions[]` record would instead carry one result per `decision_id`, each resolved independently (§9). This is the point of §9 and §12: `capability_id`, `trust_tier`, the admission results, the receipt metadata, **and every §13 enrichment** are all **here**, not in the producer's signed record. The token enrichment keeps both the producer-signed `claims_at_decision` and the later collector-resolved `current_token_state` with their own provenance and timestamps (§13.1); the `sid` resolved from the token joins the action back through the session to the FIDO ceremony (§13.2); `actor_context` is *derived* from that evidence, not asserted by the workload (§13.3); organization, region, jurisdiction, resource, and capability meaning come from versioned reference data (§13.4–§13.6); and each correlation carries an attribution quality (§13.8). A producer that tried to sign any of them would have the field ignored and the attempt flagged.
 
 ### D. The paired `CAPABILITY_INVOKED` (enforcement-point separation)
 

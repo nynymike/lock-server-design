@@ -3301,8 +3301,8 @@ No record this server emits signs a `capability_id`, and neither do the PDP and 
 the **facts** — a `CREDENTIAL_PROVISIONED` provisioning event, an `AUTHORIZATION_DECISION` signing
 `decision { action, resource_type, outcome }`, a `CAPABILITY_INVOKED` signing
 `invocation { action, resource_type, outcome }`. Lock resolves the governance label
-`capability_id` from `(policy_store_id, policy_store_version, action, resource_type)` against the
-versioned capability mapping in the policy store and stores it as the Lock-derived
+`capability_id` from `(policy_store_id, action, resource_type)` against the versioned
+capability mapping that Lock holds as reference data and stores it as the Lock-derived
 `capability_resolution`, outside the signed assertion (see `govops-trace-profile.md` §9 and
 `design.md`: Capability Resolution). This plan therefore does **not** define
 `urn:jans:capability:*` values as signed fields; where this server acts as the PDP for an issuance

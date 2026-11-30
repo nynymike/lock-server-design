@@ -49,7 +49,7 @@ Each phase preserves backward compatibility with previously accepted records. Ad
 **Connects decisions to invocations and effects, and makes absent evidence explicit rather than assumed.**
 
 - **Evidence-expectation profiles** and **execution completeness** (including the AIMS profile), surfacing gaps as `expected_evidence_missing`.
-- **Capability resolution** — resolving `capability_id` from the signed `(action, resource_type)` + policy-store mapping, plus the capability index/retrieval.
+- **Capability resolution** — resolving `capability_id` from the signed `(action, resource_type)` + the collector-held, versioned capability mapping, plus the capability index/retrieval.
 - **Token enrichment** and **decision-time token-validation evidence**, and token-exchange/transaction-token lineage.
 - **Operation-binding commitments** (`request_digest`/`tool_call_digest`/`result_digest`, and proof-of-possession binding).
 - **Evidence-origin classification** (`evidence_origin`/`measurement_point`/`recorder`, and `effect_attestation` grading of who observed an effect) and the richer retrieval dimensions.
