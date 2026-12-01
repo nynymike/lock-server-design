@@ -34,7 +34,7 @@ The gateway is a new component. Relevant existing code, checked on jans `main`, 
 | ID | Requirement | Main doc |
 |---|---|---|
 | GW-1 | The gateway MUST expose an endpoint for `PublishReport` on a report and forward allowed calls to the Reports API. A stub Reports API is sufficient for the demo. | §3 |
-| GW-2 | The gateway MUST accept only a Bearer JWT agent token. It MUST validate the signature with the OP keys, `iss`, `aud` (the gateway API), `exp`, and `nbf` when present. It MUST require `jti`, `act.sub`, `https://jans.io/trace/execution_id`, and `https://jans.io/trace/execution_authority`. It rejects any other token with `401`. | §6.2 |
+| GW-2 | The gateway MUST accept only a Bearer JWT agent token. It MUST validate the signature with the OP keys, `iss`, `aud` (the gateway API), `exp`, and `nbf` when present. It MUST require `jti`, `client_id`, `https://jans.io/trace/execution_id`, and `https://jans.io/trace/execution_authority`. It MUST also require `act.sub` (D3). It rejects any other token with `401`. jans-auth issues this token through the JWT bearer grant with an ID-JAG (main doc §9). For the gateway it is an ordinary JWT access token. | §6.2 |
 | GW-3 | The gateway MUST take the execution pair only from the validated token. It MUST ignore `Audit-Trace-ID`, `Audit-Execution-Authority`, and OTel baggage sent by the agent. | §6.2 |
 | GW-4 | The gateway SHOULD NOT forward the agent token to the Reports API. It calls the Reports API with its own credential. | D1 |
 | GW-5 | The gateway MUST NOT log or store raw tokens. | — |
@@ -57,7 +57,7 @@ The gateway is a new component. Relevant existing code, checked on jans `main`, 
 | GW-12 | `parent_record_ids` MUST contain `{producer_id: <Cedarling producer ID>, record_id: <request_id of the decision>, relationship_type: authorized}`. | §6.4 |
 | GW-13 | `tokens[]` MUST contain the agent token as `{issuer, token_type: access_token, jti}`. | §6.4 |
 | GW-14 | `event.target` MUST be `{resource_type: Report, resource_id: <the same Cedar UID as in GW-6>}`. `target.resource_type` MUST equal `invocation.resource_type`. | §6.4 |
-| GW-15 | `subject.workload_id` MUST be `act.sub`. `enforcement_point_id` identifies the gateway instance. | §6.4 |
+| GW-15 | `subject.workload_id` MUST be the same value as in GW-7. `enforcement_point_id` identifies the gateway instance. | §6.4 |
 | GW-16 | The gateway MUST sign `CAPABILITY_INVOKED` with its own Ed25519 key, different from the Cedarling key, registered in Lock with `["CAPABILITY_INVOKED"]`. It keeps a producer chain. Use `jans-trace-core` or one of its bindings. | §4 |
 | GW-17 | The gateway MUST sign the record right after the Reports API responds, because Lock uses `signed_at` as the invocation time. | §6.4 |
 | GW-18 | Submission to Lock MUST be asynchronous with retries and `trace.write`. The response to the agent MUST NOT wait for Lock. | — |
@@ -86,7 +86,7 @@ The gateway is a new component. Relevant existing code, checked on jans `main`, 
 
 ## 6. Dependencies
 
-- A test JWT with the claims of main doc §6.2 is sufficient until jans-auth (AUTH-18 to AUTH-20) is ready.
+- A test JWT with the claims of main doc §6.2 is sufficient until jans-auth (AUTH-18 to AUTH-22) is ready.
 - Lock accepts `event.target` only after LOCK-9 is done.
 
 ## 7. Out of scope
@@ -100,5 +100,5 @@ The gateway is a new component. Relevant existing code, checked on jans `main`, 
 1. Implementation language and Cedarling binding. Python and UniFFI expose the TRACE context. Check any other binding before choosing it.
 2. Whether the gateway needs a signed observation time in addition to `signed_at` (main doc §12, item 4).
 3. Service namespace in `target` (main doc §12, item 3).
-4. The Cedar principal. The agent token has `sub` = person and `act.sub` = agent. Depending on the token mapping in the policy store, Cedarling may build the principal from `sub` and authorize the person instead of the agent. Check how Cedarling maps `act`, and define the policy so that the agent is authorized on behalf of the person. This was not verified.
+4. The Cedar principal. The agent token has `sub` = person, and `client_id` and `act.sub` identify the agent. Depending on the token mapping in the policy store, Cedarling may build the principal from `sub` and authorize the person instead of the agent. Check how Cedarling maps `act`, and define the policy so that the agent is authorized on behalf of the person. This was not verified.
 5. Tests MUST NOT assert `token_type` in `tokens[]`. Cedarling may set a producer-defined value.

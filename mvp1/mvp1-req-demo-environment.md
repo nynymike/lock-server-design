@@ -26,10 +26,11 @@ Checked on jans `main`, commit `0bdb55fe8f0`.
 | ENV-4 | Lock MUST allow `first_observed` chain genesis for the demo producers, or their chains MUST be pre-registered through `<base>/admin/producer-chains`. | — |
 | ENV-5 | The OP MUST have these clients: the agent app client (APP-1); the investigator client with the investigation scope; one or more Lock-submitting clients with `trace.write`; a setup client with `trace.admin`. | §7.5 |
 | ENV-6 | The investigation scope (LOCK-27) MUST be registered in the OP, in the same way as the existing Lock scopes. | §7.5 |
-| ENV-7 | The token-exchange script and the Update Token script (AUTH-15, AUTH-20) MUST be enabled and apply to the agent app client. | §9 |
-| ENV-8 | The passkey authentication method MUST be enabled in the OP. The demo user MUST have an enrolled passkey. | §5 |
-| ENV-9 | The gateway policy store (GW-9) and the Reports API stub (GW-1) MUST be deployed. | §3 |
-| ENV-10 | All hosts MUST have synchronized clocks. | — |
+| ENV-7 | The feature flag `identity_assertion_authz_grant` MUST be enabled in jans-auth. The Update Token script (AUTH-19, AUTH-21) MUST be enabled and apply to the agent app client. | §9 |
+| ENV-8 | `idJagTrustedIdpIssuers` MUST be empty, or MUST list the OP's own issuer without a key source. Otherwise step 2 rejects the ID-JAG that jans-auth itself issued. | §9 |
+| ENV-9 | The passkey authentication method MUST be enabled in the OP. The demo user MUST have an enrolled passkey. | §5 |
+| ENV-10 | The gateway policy store (GW-9) and the Reports API stub (GW-1) MUST be deployed. | §3 |
+| ENV-11 | All hosts MUST have synchronized clocks. | — |
 
 ## 4. Acceptance tests
 
