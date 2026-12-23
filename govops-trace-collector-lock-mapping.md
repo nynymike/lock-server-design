@@ -42,7 +42,7 @@ Each row names the Lock behavior, the standard's requirement, and a proposed res
 | D17 | Profile tag | `tag:jans.io,2026:trace-v1` only. | The vectors use `tag:govops.owasp.org,2026:trace-v1`; `trace_profiles` lists every accepted tag. | Lock lists both tags while it migrates. |
 | D18 | Receipt lookup | Not designed. Retrieval (MVP §11.3) returns the whole record under `trace.readonly`. | Optional `GET /api/v1/audit/trace/receipts/{producer_id}/{record_id}` (§7.3.1). | Optional. Add for OTLP and Kafka reconciliation. |
 | D19 | Atomic record and receipt | `PENDING/COMMITTED/VOID`. A race can leave a record stored with its identity blocked by a `VOID` entry (MVP §9). | A record is acknowledged only after a durable commit, and no partial state is visible (§7.2; DUR-005). | Verify. Confirm a blocked identity is retryable (a resubmission gets a new receipt), or the standard's DUR tests fail. |
-| D20 | Missing execution context | Rejected (MVP §7.1). `design.md` accepts it with `unattributed_flag`. | Published `execution_correlation_required` (§7.5). | Conforms. Publish `true` for the MVP. |
+| D20 | Missing execution context | Rejected (MVP §7.1). `design.md` accepts it with `unattributed_flag`. The MVP+1 extension (MVP §18.1) accepts a session-scoped `AUTHENTICATION_EVENT` without the pair and without `unattributed_flag`. | Published `execution_correlation_required` (§7.5). | Conforms for the MVP. Publish `true` for the MVP. Decision for MVP+1: with `true` such a record must be rejected, and with `false` its receipt must carry `unattributed_flag: true`, so neither value matches a session-scoped `AUTHENTICATION_EVENT`. |
 
 ### 2.1 Findings specific to `design.md`
 

@@ -270,9 +270,9 @@ The following is the MVP wire shape. Fields shown as `null` may be omitted unles
 | `trace.eat_profile` | Required and fixed to the supported TRACE profile version. |
 | `trace.event_kind` | Required and limited to the MVP event catalog below. |
 | `trace.signed_at` | Required NumericDate. Producer time; not treated as receipt time. A value more than a configurable skew (default 300 s) ahead of Lock's clock is rejected; a past value never is (lateness only sets `late_flag`). |
-| `trace.trace_execution_id` | Required for the MVP; at most 255 characters. |
+| `trace.trace_execution_id` | Required for the MVP; at most 255 characters. The MVP+1 extension makes the execution pair optional on `AUTHENTICATION_EVENT`, both fields or neither (§18.1). |
 | `trace.execution_authority` | Required; at most 255 characters. Scopes the execution ID. Distinct from `subject.workload_id` (see below): the authority scopes the execution identifier, the workload is the subject participating in it. |
-| `trace.subject.workload_id` | **Event-specific.** Required (non-empty, at most 255 characters) for `AUTHORIZATION_DECISION` and `CAPABILITY_INVOKED` (these records identify the workload requesting or exercising the capability); not required for event kinds where no workload is known or relevant. |
+| `trace.subject.workload_id` | **Event-specific.** Required (non-empty, at most 255 characters) for `AUTHORIZATION_DECISION` and `CAPABILITY_INVOKED` (these records identify the workload requesting or exercising the capability), and for the MVP+1 `EXECUTION_STARTED` (§18.1); not required for event kinds where no workload is known or relevant. |
 | `trace.subject.workload_instance_id` | Optional. Some deployments cannot reliably identify a particular process, pod, or runtime instance. |
 | `trace.event` | Required; shape depends on `event_kind`. |
 | `producer_chain` | Required. Identifies the producer-local chain and position. |
@@ -318,7 +318,7 @@ The MVP recognizes only the three event kinds needed for the capability-evidence
 | `CAPABILITY_INVOKED` | PEP, agent gateway, or tool gateway | a singular `invocation` `{action, resource_type, outcome}` (or `invocations[]` with per-entry `invocation_id`/`outcome` for an atomic batch) and `enforcement_point_id`. |
 | `RUNTIME_EFFECT` | Target system or trusted observer | Two fields are required (matching the full design): `effect_status`, which says what happened to the effect and is one of `planned`, `dispatched`, `confirmed`, `failed`, or `reverted`; and `outcome`, which is required for every status except `planned`. One extra rule applies to a `confirmed` effect: it MUST also carry a `result_digest` over the observed result. (Lock enforces this "confirmed means a result was actually observed" rule from the record's bytes alone, even in the MVP.) A `RUNTIME_EFFECT` also normally links back to the invocation it followed, via a `produced_effect` parent edge, and SHOULD carry a result/target identifier or `result_digest` so it is useful evidence rather than a bare outcome. |
 
-`AUTHORIZATION_DECISION` and `CAPABILITY_INVOKED` are required for the primary capability-governance flow. `RUNTIME_EFFECT` is optional. Authentication, FIDO, lifecycle, correlation-backfill, delegation, intent, approval, and transition events are deferred to later phases.
+`AUTHORIZATION_DECISION` and `CAPABILITY_INVOKED` are required for the primary capability-governance flow. `RUNTIME_EFFECT` is optional. Authentication, FIDO, lifecycle, correlation-backfill, delegation, intent, approval, and transition events are deferred to later phases. The MVP+1 extension (§18) adds two of them: `AUTHENTICATION_EVENT` and the token-exchange bootstrap form of `EXECUTION_STARTED`.
 
 These requirements intentionally match the corresponding event-kind schemas in the full design. The MVP narrows the catalog; it does not define weaker versions of the retained event kinds. **Producers sign the capability *facts*, not the governance label.** An `AUTHORIZATION_DECISION` signs a singular `decision` (`{action, resource_type, outcome}`) and a `CAPABILITY_INVOKED` signs a singular `invocation` (`{action, resource_type, outcome}`) — the concrete Cedar action and resource *type* (never a resource id), one record per call. An atomic batch evaluation MAY instead carry `decisions[]`/`invocations[]`, each entry bearing its own `decision_id`/`invocation_id` and `outcome` with no record-level `outcome`. The governance label **`capability_id` is Lock-derived in the full design** (resolved from the signed `(action, resource_type)` plus `policy_store_id`/`policy_store_version` against a versioned capability mapping that Lock holds as reference data, stored as `capability_resolution` outside the signed assertion — see `design.md`: Capability Resolution). The **MVP defers that resolution and the capability index** (see §13): the MVP records the signed facts so they are forward-compatible, but does not require Lock to resolve `capability_id` or to serve capability-keyed retrieval. `RUNTIME_EFFECT` carries neither a `decision`/`decisions[]` nor an `invocation`/`invocations[]`; its causal link to the invocation is expressed by `parent_record_ids`.
 
@@ -489,7 +489,7 @@ Lock also keeps the exact accepted request text as `assertion_raw` and returns i
 - `policy_mismatch_flag`: the record's `trace.policy` names a policy store that Lock serves, with a `bundle_hash` that no Lock node served at the time the record is judged, within a grace window; or a matching release whose known `policy_store_version`, or `policy_store_release_id` when the record carries one, differs from the record's. `bundle_hash` is the `package_digest` of the policy store release, as the Policy Store Specification defines it (`research/0101-policy-store-specification.md`). Lock reads or recomputes it from each `.cjar` it serves and never hashes the archive bytes, which change when the archive is repacked. Lock still accepts the record; a store Lock does not serve is never compared.
 - `reserved_member_flag`: the producer signed a member Lock derives itself (such as `evidence_domain_id`, `capability_ids`, or a flag). Lock ignores it, uses its own value, and lists the paths in `reserved_members`.
 
-`assertion` is byte-immutable after acceptance. Lock MUST NOT insert resolved claims, status, trust, corrections, or receipt data into it. Future assessments must be stored beside the assertion as new Lock-authored artifacts.
+`assertion` is byte-immutable after acceptance; evidence retention (§18.6) can remove it but never changes it. Lock MUST NOT insert resolved claims, status, trust, corrections, or receipt data into it. Future assessments must be stored beside the assertion as new Lock-authored artifacts.
 
 `content_digest` is a top-level Lock-computed envelope value used for replay and conflict detection; it is not a signature-verification result. The producer signature is verified over JCS canonical bytes of every assertion field except `signature`. `content_digest` is SHA-256 over JCS canonical bytes of the full assertion including `signature`. These scopes are intentionally different.
 
@@ -612,7 +612,7 @@ The MVP response contains the execution identity and its directly associated rec
 
 `execution_authority` SHOULD be supplied. If omitted, Lock may return the execution only when the bare ID resolves uniquely within the authenticated evidence domain.
 
-A record response carries `assertion_raw` (the exact accepted text), `assertion` (the same text parsed), `content_digest`, `verification`, and `ingestion` (§10). An execution response carries `"ordering": "receipt_sequence"` and `"completeness": "not_assessed"`, and pages with `start` (default 0) and `count` (default 100, at most 1000).
+A record response carries `assertion_raw` (the exact accepted text), `assertion` (the same text parsed), `content_digest`, `verification`, and `ingestion` (§10), except for a restricted entry (§18.5) or a tombstone (§18.6). An execution response carries `"ordering": "receipt_sequence"` and `"completeness": "not_assessed"`, and pages with `start` (default 0) and `count` (default 100, at most 1000).
 
 ### 11.5 Search by policy store release
 
@@ -624,11 +624,11 @@ Required scope: `https://jans.io/oauth/lock/trace.readonly`. Returns, in receipt
 
 ### 11.6 gRPC transport
 
-The same operations are served over gRPC by `io.jans.lock.trace.TraceService` (`SubmitRecord`, `SubmitBulkRecords`, `GetRecord`, `SearchRecords`, `GetExecution`) and `io.jans.lock.trace.TraceAdminService` (the §6 admin operations). They run the same code as REST, with the same scopes, evidence domains, receipts, and error ids. Assertions travel as the exact signed bytes, never re-serialized. A REST status maps to the matching gRPC status (`400` → `INVALID_ARGUMENT`, `401` → `UNAUTHENTICATED`, `403` → `PERMISSION_DENIED`, `404` → `NOT_FOUND`, `409` → `ALREADY_EXISTS`, `500` → `INTERNAL`; `ambiguous_identifier` → `FAILED_PRECONDITION`), with the §11.1 error body as the status description. Single and bulk submissions over gRPC use the per-record or batch write path exactly as REST does (§9.1). Lock accepts inbound gRPC messages of up to `maxBulkRequestBytes` plus 64 KiB of envelope (at least 10 MiB in the servlet `bridge` mode); a bulk body over `maxBulkRequestBytes` but inside that limit fails with `INVALID_ARGUMENT`, and a larger message is rejected by gRPC itself with `RESOURCE_EXHAUSTED`.
+The same operations are served over gRPC by `io.jans.lock.trace.TraceService` (`SubmitRecord`, `SubmitBulkRecords`, `GetRecord`, `SearchRecords`, `GetExecution`) and `io.jans.lock.trace.TraceAdminService` (the §6 admin operations). They run the same code as REST, with the same scopes, evidence domains, receipts, and error ids. Assertions travel as the exact signed bytes, never re-serialized. A REST status maps to the matching gRPC status (`400` → `INVALID_ARGUMENT`, `401` → `UNAUTHENTICATED`, `403` → `PERMISSION_DENIED`, `404` → `NOT_FOUND`, `409` → `ALREADY_EXISTS`, `500` → `INTERNAL`; `ambiguous_identifier` → `FAILED_PRECONDITION`), with the §11.1 error body as the status description. Single and bulk submissions over gRPC use the per-record or batch write path exactly as REST does (§9.1). Lock accepts inbound gRPC messages of up to `maxBulkRequestBytes` plus 64 KiB of envelope (at least 10 MiB in the servlet `bridge` mode); a bulk body over `maxBulkRequestBytes` but inside that limit fails with `INVALID_ARGUMENT`, and a larger message is rejected by gRPC itself with `RESOURCE_EXHAUSTED`. The MVP+1 investigation queries (§18.3) have no gRPC method.
 
 ### 11.7 Discovery
 
-When TRACE is enabled, Lock's configuration document (`/.well-known/lock-server-configuration`) publishes `trace_endpoint`, `trace_bulk_endpoint`, `trace_record_endpoint`, and `trace_execution_endpoint`. When TRACE is disabled, they are absent and every TRACE endpoint returns `400 invalid_request` with reason `trace_disabled`.
+When TRACE is enabled, Lock's configuration document (`/.well-known/lock-server-configuration`) publishes `trace_endpoint`, `trace_bulk_endpoint`, `trace_record_endpoint`, and `trace_execution_endpoint`, and with the MVP+1 extension also `trace_invocation_endpoint` (§18.3). When TRACE is disabled, they are absent and every TRACE endpoint returns `400 invalid_request` with reason `trace_disabled`.
 
 ## 12. Idempotency and errors
 
@@ -640,7 +640,7 @@ When TRACE is enabled, Lock's configuration document (`/.well-known/lock-server-
 | `event_kind` outside the key's `authorized_event_kinds` | Reject; a key authorized for one event kind cannot sign another. |
 | Invalid signature | Reject (`invalid_signature`); nothing is stored or indexed. |
 | `producer` differs from `producer_chain.producer_id` | Reject. |
-| Missing required execution scope | Reject in the MVP. |
+| Missing required execution scope | Reject in the MVP. The MVP+1 extension accepts an `AUTHENTICATION_EVENT` without the execution pair and stores it without `unattributed_flag` (§18.1). |
 | Missing predecessor in a registered chain | Accept and flag a coverage gap. |
 | Non-genesis record on an unregistered chain | Reject (`chain_not_registered`, §8). |
 | Client not allowed to submit for the signed producer | Reject (`403 producer_not_allowed`). |
@@ -662,18 +662,19 @@ The implementation needs only these keys and indexes:
 - receipt-chain position: `(evidence_domain_id, receipt_sequence)`; and
 - policy store release: `(evidence_domain_id, policy_store_id, policy_store_version, bundle_hash)` for §11.5.
 
-Capability resolution and the capability index (`(evidence_domain_id, capability_id)`), and session, workload, transaction, assessment, checkpoint, and graph-traversal indexes, may be added in later phases. The signed `(action, resource_type)` facts the MVP records make the capability index addable later without re-emitting records.
+Capability resolution and the capability index (`(evidence_domain_id, capability_id)`), and session, workload, transaction, assessment, checkpoint, and graph-traversal indexes, may be added in later phases. The signed `(action, resource_type)` facts the MVP records make the capability index addable later without re-emitting records. The MVP+1 extension adds the session, initiator and resource indexes (§18.2).
 
 ## 14. Security requirements
 
 - Enforce TLS and OAuth on every TRACE endpoint.
 - Derive the evidence domain before any key lookup or content-based routing.
 - Apply maximum request size, nesting depth, string length, array length, and object member count before expensive cryptographic processing. Lock defaults: 256 KiB per record, depth 32, strings of 8192 characters, 256 array elements, 256 object members.
+- Reject a record that would store more than 64 distinct token keys, or more than 64 distinct derived index keys (§18.2), counted per column with a repeated token reference counted once, with `400 invalid_assertion` and reason `max_token_keys_exceeded` or `max_index_keys_exceeded`; in a batch only that record fails. The cap applies on every database and keeps a row below the per-row key limit of the MySQL multi-valued indexes on these columns.
 - Apply a maximum **batch size** (record count) and a maximum batch body size to `POST /api/v1/audit/trace/bulk` before cryptographic processing; a batch exceeding either is rejected with `400` at the envelope level, never partially processed past the limit.
 - Acknowledge a record only after its rows are committed, on both write paths (§9). Never reuse a receipt position. A batch that cannot commit falls back to the per-record path, or fails closed when interrupted; it never drops or duplicates evidence (§9.1).
 - Use constant-time cryptographic implementations and approved Ed25519 libraries. Lock has two interchangeable implementations, selected by `cryptoProvider`: `JAVA` (BouncyCastle, the default) and `NATIVE` (`jans-trace-core` through its `jans-trace-java` binding, `jans-trace-core-mvp-design.md` §9). Both produce the same `content_digest`, key thumbprint, and receipt hash. The selected one must load and pass its self-test; otherwise every submission fails with `500 crypto_unavailable`, with no fallback to the other.
 - Never log raw bearer tokens or sensitive token claims.
-- Preserve the original assertion and the exact verifying `kid` for historical verification.
+- Preserve the original assertion and the exact verifying `kid` for historical verification, unless evidence retention (§18.6) has removed the assertion.
 - Treat producer timestamps as claims. Use `received_at` for Lock receipt order.
 - Authorize reads within the same evidence domain as writes; never perform cross-domain fallback searches.
 - Do not equate a valid signature with truth, completeness, independent observation, or successful enforcement.
@@ -737,7 +738,88 @@ This MVP describes the implemented Lock. The vendor-neutral standard (`govops-tr
 | Profile tag | `tag:jans.io,2026:trace-v1` only | `trace_profiles` lists every accepted tag; vectors use the GovOps tag | D17 |
 | Receipt lookup | Not offered | Optional | D18 |
 | Failed write | A record stays stored when the late-insert race leaves its receipt entry `VOID` (§9, §12). The request fails and the identity stays blocked until an operator acts. | A record that was not acknowledged MUST NOT remain visible (DUR-005), and a resubmission must be a first acceptance | D19 |
-| Missing execution context | Rejected (§7.1, §12) | Published as `execution_correlation_required: true` | D20 |
+| Missing execution context | Rejected (§7.1, §12), except an MVP+1 `AUTHENTICATION_EVENT`, which is accepted without `unattributed_flag` (§18.1) | Published as `execution_correlation_required: true` | D20 |
 
 Conforms without change: strict JSON, per-record bulk results in array order, `409` on a different digest, equivocation stored and flagged, evidence domain derived from the authenticated client with a body value ignored, key validity judged on Lock's clock, and the cryptographic suite. To check in the code: the `record_id` case rule and that `signed_at` is never used for key validity.
+
+## 18. MVP+1 extension: from authentication to invocation
+
+The implemented Lock extends the MVP so that an investigator can answer two questions from signed evidence: which executions a given person started, and which invocations happened on a given resource in a period, by which agent, and after whose authentication. The answer keeps the person who authenticated apart from the agent that acted. The extension is additive: the MVP event kinds and ingestion rules are unchanged, while identity masking (§18.5) and evidence retention (§18.6) change what the MVP retrieval endpoints return. `design.md` marks the rules below as the MVP+1 profile where it is broader. The Janssen documentation (`docs/janssen-server/lock/trace.md` in the Janssen repository) describes the behavior in detail.
+
+### 18.1 Event kinds and correlation rule
+
+Producer key registration accepts the two new kinds in `authorized_event_kinds`.
+
+| Event kind | Execution pair | Session pair | Other required content |
+|---|---|---|---|
+| `AUTHENTICATION_EVENT` | Optional, both fields or neither | Required | `event.outcome` (`SUCCESS` or `FAILURE`) and `event.auth_method`; optional `event.acr` and `event.amr[]`; `subject.human_principal` `{issuer, sub}` when the outcome is `SUCCESS`. |
+| `EXECUTION_STARTED` (bootstrap form only) | Required | Required | `subject.workload_id`; `subject.human_sponsor` `{issuer, sub}`; `event.bootstrap` with `source_token_fingerprint`, `source_token_ref`, `issued_token_ref`, optional `upstream_token_ref`, `initial_capability_constraints`, and `exchange_context` (`grant_type`, `requested_token_type`, `exchange_service_id`). |
+| `AUTHORIZATION_DECISION`, `CAPABILITY_INVOKED`, `RUNTIME_EFFECT` | Required (§7.1) | Optional | Unchanged, except the optional `target` of `CAPABILITY_INVOKED` (below). |
+
+- Both new kinds reject `decision`, `decisions[]`, `invocation`, `invocations[]` and `trace.policy`. Lock checks the shape of the records, not that their claims are true.
+- `session_id` follows the length limit of `trace_execution_id`. `session_issuer` is an `https` URL (`http` only for `localhost`); the Cedarling custom-issuer URN that `tokens[]` accepts is not accepted, because a session is always issued by an identity provider.
+- An `AUTHENTICATION_EVENT` is session-scoped. Without the execution pair it is stored without `unattributed_flag` and never joins an execution. There is no unattributed-evidence or backfill path.
+- The bootstrap token references use the `tokens[]` entry shape (§7.3), including the rejection of raw JWS or JWE values. `token_type` is producer-defined and never compared. Lock does not add them to the token index.
+- `relationship_type: "authenticated_by"` is accepted only on `EXECUTION_STARTED`, at most once per record. It names the `AUTHENTICATION_EVENT` the bootstrap is based on. Lock does not look the parent up at ingestion, because it can arrive later.
+- `CAPABILITY_INVOKED` may carry `trace.event.target` `{resource_type, resource_id}`, non-empty strings of at most 512 characters each. It is allowed only with the singular `invocation`, and `target.resource_type` must equal `invocation.resource_type`. The rule that rejects a `resource_id` inside the `invocation` fact is unchanged. Within one evidence domain the pair `(resource_type, resource_id)` must name one resource: `target` has no service member, so services that can use the same pair need their own namespace in `resource_type` or separate evidence domains (`design.md`: Composite Identities). Lock does not interpret the form of `resource_id` and matches it exactly.
+
+### 18.2 Derived indexes
+
+| Index | Key | Written for |
+|---|---|---|
+| Session | `(evidence_domain_id, session_issuer, session_id)` | Every record that carries the session pair. No endpoint reads it yet. |
+| Initiator | `(evidence_domain_id, human_sponsor.issuer, human_sponsor.sub)` | Bootstrap `EXECUTION_STARTED` records only, so the initiator stays separate from other participants of the session. |
+| Resource | `(evidence_domain_id, target.resource_type, target.resource_id)` | `CAPABILITY_INVOKED` records that carry `target`. |
+
+Each key is a typed hash, the SHA-256 of the canonical JSON array of the key type and its components, kept in a multi-valued column of the record row. The keys are unsalted, so they are pseudonymous, not anonymous. `signed_at` is not a key component: the period filter and the order use the stored `signed_at` of the record. Lock writes the keys when it stores a record and does not rebuild them, so records stored before the extension are not found by the investigation queries.
+
+### 18.3 Investigation queries
+
+```http
+GET /api/v1/audit/trace/executions?person_issuer=...&person_sub=...&from=...&to=...&cursor=...&count=...
+GET /api/v1/audit/trace/invocations?resource_type=...&resource_id=...&from=...&to=...&cursor=...&count=...
+```
+
+- Both need the new scope `https://jans.io/oauth/lock/trace.investigate`; `trace.readonly` alone gets `403`. Results are limited to the caller's evidence domain. The existing `GET /api/v1/audit/trace/executions/{trace_execution_id}` keeps its scope and behavior. The queries are REST only.
+- `from` and `to` are RFC 3339 times with an offset, and the period is half-open, `[from, to)`. Search retention (`investigationSearchRetentionDays`, default 90) raises the lower bound to now minus that many days; it removes nothing.
+- Paging uses an opaque `cursor` and `count` (1 to `investigationMaxPageSize`, default 1000; default `count` 100). Items are ordered by `signed_at`, then by the Lock record key, so paging is stable when records arrive between requests. Errors use the §11.1 body; a bad parameter returns `400 invalid_request`.
+- An execution item holds the execution pair, `started_at` (the bootstrap's `signed_at`), `workload_id`, the session pair, the bootstrap record reference, and the `authentication` link.
+- An invocation item holds the invocation record reference, `invoked_at` (its `signed_at`), `action` and `outcome` of the `invocation` fact, `workload_id`, the execution pair, the `decision`, `bootstrap` and `authentication` links, `findings` (the links that are not `resolved`, in that order), and `initiator` (the bootstrap's `human_sponsor`) only when the bootstrap link is `resolved`.
+
+Each link carries a `status`, a `reason` unless it is `resolved`, and the `record` it points to when Lock knows it:
+
+| Link | `resolved` when | Other statuses |
+|---|---|---|
+| `decision` | The invocation's `authorized` parent is stored and has the invocation's execution pair. | `pending` / `no_reference`, `pending` / `record_not_received`, `conflict` / `multiple_candidates`, `conflict` / `execution_mismatch`, `removed` / `retention` |
+| `bootstrap` | Exactly one bootstrap record exists for the invocation's execution pair, and the invocation's `tokens[]` contain its `issued_token_ref` (matched on `(issuer, jti)`, or `(issuer, fingerprint)` without `jti`). | `pending` / `record_not_received`, `conflict` / `multiple_candidates`, `conflict` / `token_mismatch`, `removed` / `retention` |
+| `authentication` | The bootstrap's `authenticated_by` parent is a stored `AUTHENTICATION_EVENT` with the bootstrap's session pair. | `pending` / `no_reference`, `pending` / `record_not_received`, `conflict` / `wrong_parent_kind`, `conflict` / `session_mismatch`, `conflict` / `multiple_candidates`, `removed` / `retention` |
+
+Lock computes the statuses when it answers and stores none, so a record that arrives later changes the next answer. It follows only signed `parent_record_ids` and the execution pair, and never links records because their times are close. The checks produce findings; they never reject a record at ingestion. Lock does not compare the `human_principal` of the authentication record with the `human_sponsor` of the bootstrap record.
+
+Every call, successful or not, writes one audit entry with the action `TRACE_INVESTIGATE` to `jans-lock_audit.log`: client ID, endpoint, parameters, and the result count on success, never the result content. In the audit entry and in the `INFO` log line, the person's `sub` is replaced by its pseudonym (§18.5); a web server access log can still hold the full query string.
+
+### 18.4 Time
+
+The period and the order of both queries use the `signed_at` of the bootstrap or invocation record: the producer's claim, in whole seconds, of when it signed. For an invocation record it stands for the invocation time. `received_at` is Lock's observation time and `receipt_sequence` is Lock's order; neither drives the period. `late_flag` measures only the delay from `signed_at` to `received_at`, so Lock cannot see a delay between the call and the signature. An enforcement point that feeds the resource query should therefore sign the record when the call ends, and on a retry resend the same signed record: a new signature with the same `record_id` and different content gets `409 record_conflict`. The extension adds no separate signed observation time. If one is needed later, it is `event_time` (`design.md`: Three Timestamps).
+
+### 18.5 Human identities in `trace.readonly` responses
+
+`restrictHumanIdentityForReadonly` (default `true`, also when the key is absent after an upgrade) restricts record retrieval by ID, the policy search, the execution lookup and their gRPC methods for a caller whose token holds neither `trace.investigate` nor `trace.admin`. A record whose assertion has a non-null `human_principal` or `human_sponsor` at any depth, or does not parse, is returned without `assertion` and `assertion_raw`, with `restricted: true`; it keeps `producer_id`, `record_id`, `content_digest`, `verification` and `ingestion`. Where the member is an object with a textual `issuer` and `sub`, the entry carries it with the `issuer` unchanged and the `sub` replaced by a pseudonym (`sub_masked: true`): the lowercase hex SHA-256 of the JCS array `["hsub", evidence_domain_id, issuer, sub]`. It is stable for one person within an evidence domain and differs from the initiator key. It is unsalted, so it hides a `sub` from reading, not from a dictionary attack. With the setting `false`, every `trace.readonly` caller gets the full response. The investigation queries are not affected.
+
+### 18.6 Evidence retention
+
+`evidenceRetentionDays` (global, default `0`, which disables it; `0` or less never falls back to a positive value) is separate from search retention. A shorter value than the search retention is accepted and logged at `WARN`. The retention job runs in the receipt repair timer and, for each record received more than that many days ago, removes the stored assertion text and the derived token, index and policy-store keys, and keeps a tombstone in place (`design.md`: Operational Limits, Evidence retention in the MVP+1 profile). The tombstone keeps the record identity, event kind, execution pair, `signed_at`, producer chain identity and position, `prev_record_hash`, `content_digest`, verification metadata, receipt fields and flags, and is kept forever. Receipt entries are never changed or deleted, so the receipt chain (§9) verifies unchanged.
+
+- `GET .../records/{record_id}` of a tombstone returns `200` with the envelope without `assertion` and `assertion_raw` and with `retention: {"status": "removed", "reason": "retention", "removed_at": "<RFC 3339>"}`. The execution lookup and the gRPC `GetRecord` and `GetExecution` return the same envelope. The policy search does not return a tombstone. A tombstone holds no human identity, so §18.5 never marks it `restricted`.
+- A link to a tombstone is `removed` / `retention`, and Lock does not run the checks that need the removed content. A target Lock never received stays `pending` / `record_not_received`. When the bootstrap record is removed, the authentication link is `removed` / `retention` without `record`, and `initiator` is absent. A tombstone is never an item of the investigation queries.
+- Resubmitting a removed record is an idempotent replay for the same `content_digest` and `409 record_conflict` for another.
+- Evidence retention does not change the signed record and does not remove its copies: exports, archives, database backups and logs, the receipt entries, and the audit and `INFO` log lines stay. It is not erasure of personal data and does not anonymize anything.
+
+### 18.7 Not in the extension
+
+- Unattributed evidence, `CORRELATION_ASSERTED`, and `FIDO_CEREMONY`.
+- gRPC versions of the investigation queries, and an endpoint that reads the session index.
+- Rebuilding the session, initiator and resource indexes from stored records.
+- Evidence retention per evidence domain, and deleting tombstones or receipt entries (this needs signed receipt checkpoints).
+- Resolving an e-mail address to a `sub`. The caller does this.
 

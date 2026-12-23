@@ -98,8 +98,8 @@ Like the other producers, the Auth Server must maintain, per node, an append-onl
 
 - **`trace.session_id`** — **required, non-null**, and here the Auth Server is the *authoritative source*, not a best-effort reader. It owns the session and its identifier; every `AUTHENTICATION_EVENT` binds to it directly. This is the anchor the FIDO Server's `FIDO_CEREMONY` records and downstream records correlate against.
 - **`trace.session_issuer`** — the Auth Server's own issuer URI, so Lock disambiguates `(evidence_domain_id, session_issuer, session_id)`.
-- **`subject.human_sponsor`** — the authenticated human.
-- **`trace_execution_id`** — an `AUTHENTICATION_EVENT` typically has none at authentication time (the human authenticates before any specific governed execution exists), so it is emitted as **unattributed evidence** and correlated later, exactly as for FIDO ceremonies. The Auth Server must not fabricate one. Its execution-origination role happens separately, at token exchange (below).
+- **`subject.human_principal`** — the authenticated human, `{issuer, sub}`; required when `outcome` is `SUCCESS`. `human_sponsor` is used on the bootstrap `EXECUTION_STARTED` (below) for the human on whose behalf the execution runs.
+- **`trace_execution_id`** — an `AUTHENTICATION_EVENT` typically has none at authentication time (the human authenticates before any specific governed execution exists), so it is **session-scoped**: it carries the session pair and, at sign-in, no execution pair (the pair is optional, both fields or neither), it is not unattributed evidence, and the bootstrap `EXECUTION_STARTED` names it with `relationship_type: "authenticated_by"`. The Auth Server must not fabricate one. Its execution-origination role happens separately, at token exchange (below).
 
 ### Event payload (`trace.event`)
 
@@ -131,6 +131,8 @@ Per `design.md`'s **Execution Continuity Bootstrap at Token Exchange**, when a t
 - **`initial_capability_constraints`** — the root authority granted at bootstrap (`capabilities[]`/`resources[]`/`audiences[]`/`constraints`/`expiration`), establishing the ceiling all later `DELEGATION_CREATED` non-expansion checks are rooted against.
 - **`exchange_context`** — the RFC 8693 `grant_type` / `requested_token_type` and the exchange service's own identity, so the bootstrap is attributable to the exchange that performed it.
 
+Lock's MVP+1 profile (`Lock-Server-TRACE-MVP-Design.md` §18) accepts only this bootstrap form of `EXECUTION_STARTED` and requires, beyond the three members above: `bootstrap.source_token_ref` and `bootstrap.issued_token_ref` (the token the exchange issued), optionally `bootstrap.upstream_token_ref` (the token the source token was issued from), all in the `tokens[]` entry shape; `subject.workload_id`; `subject.human_sponsor` (`{issuer, sub}` of the human on whose behalf the execution runs); the session pair; and the execution pair. The record names the `AUTHENTICATION_EVENT` it is based on with one `authenticated_by` entry in `parent_record_ids`. Without that entry Lock reports the authentication link as `pending` / `no_reference`.
+
 This bootstrap record is an ordinary producer-signed record: Lock verifies the Auth Server's signature, assigns `trust_tier` from that key class, links it as the execution's first record, and never rewrites its signed `assertion`. It is the point at which an execution's evidence chain acquires a concrete origin instead of appearing out of nowhere — a materially important, Auth-Server-specific contribution the other producers cannot make. Bounded per the claim-boundary table: the bootstrap **establishes** that the exchange service signed that it originated this `trace_execution_id`, bound to the stated `source_token_fingerprint` under the stated `initial_capability_constraints`; it does not, by itself, establish that any later record's authority stayed within those constraints (that is the separate, Lock-derived delegation non-expansion result rooted against them).
 
 ## Trust tier: why a signed authentication record earns high assurance
@@ -146,9 +148,9 @@ The TRACE spec assigns `trust_tier` from the producer key class and collection p
 | Producer key | Provision/register an Ed25519 producer key per node **through Lock's administrative path** (configuration or the `trace.producers.manage` API — never implicitly from a submitted record), distinct from the OP's JWKS token-signing keys and any Lock key, scoped `authorized_event_kinds: ["AUTHENTICATION_EVENT", "EXECUTION_STARTED"]` and expressed as a signed Producer-Key Authorization Statement. | No (startup) |
 | Chain state | Maintain per-node `producer_chain_id`, monotonic `sequence_number`, `prev_record_hash`; advance atomically with signing. | Emitter only |
 | Genesis registration | Optional pre-registration of each node's chain genesis with Lock for `history_complete` assurance. | No (deploy) |
-| `AUTHENTICATION_EVENT` assembly | Build the envelope from a resolved flow (outcome, auth_method, achieved acr, amr, session_id). | Off hot path |
+| `AUTHENTICATION_EVENT` assembly | Build the envelope from a resolved flow (outcome, auth_method, achieved acr, amr, session_id, session_issuer, human_principal). | Off hot path |
 | Token `trace_execution_id` stamping | When an execution context is known, stamp `trace_execution_id` into issued token claims for downstream propagation. | Token issuance |
-| `EXECUTION_STARTED` bootstrap | On RFC 8693 token exchange, emit the bootstrap record (source_token_fingerprint, initial_capability_constraints, exchange_context). | Off hot path |
+| `EXECUTION_STARTED` bootstrap | On RFC 8693 token exchange, emit the bootstrap record (source_token_fingerprint, initial_capability_constraints, exchange_context; for Lock's MVP+1 profile also source_token_ref, issued_token_ref, human_sponsor, the session pair and the `authenticated_by` parent). | Off hot path |
 | Canonicalize + sign | RFC 8785 JCS + Ed25519 over the assertion. | Off hot path |
 | Transport | Reuse the SSA→DCR audit channel (buffered, periodic) with the TRACE ingestion scope `trace.write` (not `log.write`, per Lock MVP §11); POST TRACE records; retry follows the standard (§10.3: same bytes, jittered exponential backoff, `Retry-After` honored, no unchanged retry of a `retryable: false` rejection). | Off hot path |
 

@@ -100,8 +100,8 @@ The Auth Server's MVP TRACE support is complete when:
 The MVP is Phase 0–1 of the full `auth-server-trace-design.md` adoption path, trimmed to the claim-stamping half of its Phase 2:
 
 - **MVP (this document).** Optional token-claim stamping of `(execution_authority, trace_execution_id)` via the Update Token script. No records, no key, no chain.
-- **Post-MVP — signed authentication evidence.** Add the producer key, per-node chain, and `AUTHENTICATION_EVENT` assembly/signing (full design Phase 1), once the Lock catalog admits authentication events and the unattributed-evidence/correlation-backfill path exists.
-- **Post-MVP — execution origination.** Emit the token-exchange bootstrap `EXECUTION_STARTED` (full design Phase 2), once lifecycle events and token-exchange lineage are in scope.
+- **Post-MVP — signed authentication evidence.** Add the producer key, per-node chain, and `AUTHENTICATION_EVENT` assembly/signing (full design Phase 1), once the Lock catalog admits authentication events. Lock's MVP+1 extension admits them as session-scoped records that need no correlation backfill (`Lock-Server-TRACE-MVP-Design.md` §18).
+- **Post-MVP — execution origination.** Emit the token-exchange bootstrap `EXECUTION_STARTED` (full design Phase 2), once lifecycle events and token-exchange lineage are in scope. Lock's MVP+1 extension already accepts this bootstrap form (`Lock-Server-TRACE-MVP-Design.md` §18).
 - **Post-MVP — high assurance.** Chain-genesis pre-registration and lineage checkpoints (full design Phase 3).
 
 Each step is additive over the same signed-record foundation and leaves the authentication and token hot paths untouched, matching the full design's incremental philosophy.
