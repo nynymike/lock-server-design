@@ -812,7 +812,7 @@ The period and the order of both queries use the `signed_at` of the bootstrap or
 
 - `GET .../records/{record_id}` of a tombstone returns `200` with the envelope without `assertion` and `assertion_raw` and with `retention: {"status": "removed", "reason": "retention", "removed_at": "<RFC 3339>"}`. The execution lookup and the gRPC `GetRecord` and `GetExecution` return the same envelope. The policy search does not return a tombstone. A tombstone holds no human identity, so §18.5 never marks it `restricted`.
 - A link to a tombstone is `removed` / `retention`, and Lock does not run the checks that need the removed content. A target Lock never received stays `pending` / `record_not_received`. When the bootstrap record is removed, the authentication link is `removed` / `retention` without `record`, and `initiator` is absent. A tombstone is never an item of the investigation queries.
-- Resubmitting a removed record is an idempotent replay for the same `content_digest` and `409 record_conflict` for another.
+- Resubmitting a removed record is an idempotent replay for the same `content_digest` and `409 record_conflict` for another. A record whose receipt is `VOID` is the exception: retention does not skip it, and a same-digest resend still fails with `receipt_void_after_insert`, as for any stored record.
 - Evidence retention does not change the signed record and does not remove its copies: exports, archives, database backups and logs, the receipt entries, and the audit and `INFO` log lines stay. It is not erasure of personal data and does not anonymize anything.
 
 ### 18.7 Not in the extension
