@@ -76,7 +76,8 @@ Inside `trace`, relative to the base v0.2 claim:
 |---|---|---|
 | `workload_id` | **[ADD]** | Stable agent/workload identity (SPIFFE URI/WIMSE URI/DID), scoped by `trust_domain`. The base v0.2 `subject` string maps here. Required on `AUTHORIZATION_DECISION`/`CAPABILITY_INVOKED`. |
 | `workload_instance_id` | **[ADD]** | The **subject** workload's attested runtime instance — distinct from the producer/PDP instance (`producer_chain.producer_instance_id`). Optional. |
-| `human_sponsor` | **[ADD]** | The authenticated human, when present. |
+| `human_sponsor` | **[ADD]** | The human accountable for the execution, when present (for example on a token-exchange bootstrap `EXECUTION_STARTED`). |
+| `human_principal` | **[ADD]** | The human authenticated by an identity provider, `{issuer, sub}`, on `AUTHENTICATION_EVENT`. |
 | `delegating_org` | **[ADD]** | Organization for a B2B-delegated agent. |
 
 ---
@@ -410,7 +411,7 @@ The Collector API does not define any cryptographic algorithm. It requires the p
 | 1 | Nest TRACE claim under `trace`; add `producer`/`record_id`/`kid`/`producer_chain`/`parent_record_ids` envelope | STRUCT | yes |
 | 2 | Drop `cnf` from the body (key resolved by `kid`) | CONSTRAIN | yes |
 | 3 | Add `event_kind` discriminator + `trace.event` union | ADD | yes |
-| 4 | Expand `subject` string → object (`workload_id`/`workload_instance_id`/`human_sponsor`/`delegating_org`) | STRUCT | yes |
+| 4 | Expand `subject` string → object (`workload_id`/`workload_instance_id`/`human_sponsor`/`human_principal`/`delegating_org`) | STRUCT | yes |
 | 5 | Add execution-correlation fields (`trace_execution_id`/`execution_authority`/epoch/parent/operation/session) | ADD | yes |
 | 6 | Extend `policy` (store id/version/release id, language; `bundle_hash` = policy store `package_digest`) ; `enforcement_mode` candidate | ADD | yes (mode: candidate) |
 | 7 | Add `producer_chain` + `parent_record_ids` (hash chain + causal edges) | ADD | yes |
