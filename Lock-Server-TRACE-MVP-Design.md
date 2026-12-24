@@ -270,7 +270,7 @@ The following is the MVP wire shape. Fields shown as `null` may be omitted unles
 | `trace.eat_profile` | Required and fixed to the supported TRACE profile version. |
 | `trace.event_kind` | Required and limited to the MVP event catalog below. |
 | `trace.signed_at` | Required NumericDate. Producer time; not treated as receipt time. A value more than a configurable skew (default 300 s) ahead of Lock's clock is rejected; a past value never is (lateness only sets `late_flag`). |
-| `trace.trace_execution_id` | Required for the MVP; at most 255 characters. The MVP+1 extension makes the execution pair optional on `AUTHENTICATION_EVENT`, both fields or neither (§18.1). |
+| `trace.trace_execution_id` | Required for the MVP; at most 255 characters. The MVP+1 extension makes the execution pair optional on `AUTHENTICATION_EVENT` and `FIDO_CEREMONY`, both fields or neither (§18.1). |
 | `trace.execution_authority` | Required; at most 255 characters. Scopes the execution ID. Distinct from `subject.workload_id` (see below): the authority scopes the execution identifier, the workload is the subject participating in it. |
 | `trace.subject.workload_id` | **Event-specific.** Required (non-empty, at most 255 characters) for `AUTHORIZATION_DECISION` and `CAPABILITY_INVOKED` (these records identify the workload requesting or exercising the capability), and for the MVP+1 `EXECUTION_STARTED` (§18.1); not required for event kinds where no workload is known or relevant. |
 | `trace.subject.workload_instance_id` | Optional. Some deployments cannot reliably identify a particular process, pod, or runtime instance. |
@@ -318,7 +318,7 @@ The MVP recognizes only the three event kinds needed for the capability-evidence
 | `CAPABILITY_INVOKED` | PEP, agent gateway, or tool gateway | a singular `invocation` `{action, resource_type, outcome}` (or `invocations[]` with per-entry `invocation_id`/`outcome` for an atomic batch) and `enforcement_point_id`. |
 | `RUNTIME_EFFECT` | Target system or trusted observer | Two fields are required (matching the full design): `effect_status`, which says what happened to the effect and is one of `planned`, `dispatched`, `confirmed`, `failed`, or `reverted`; and `outcome`, which is required for every status except `planned`. One extra rule applies to a `confirmed` effect: it MUST also carry a `result_digest` over the observed result. (Lock enforces this "confirmed means a result was actually observed" rule from the record's bytes alone, even in the MVP.) A `RUNTIME_EFFECT` also normally links back to the invocation it followed, via a `produced_effect` parent edge, and SHOULD carry a result/target identifier or `result_digest` so it is useful evidence rather than a bare outcome. |
 
-`AUTHORIZATION_DECISION` and `CAPABILITY_INVOKED` are required for the primary capability-governance flow. `RUNTIME_EFFECT` is optional. Authentication, FIDO, lifecycle, correlation-backfill, delegation, intent, approval, and transition events are deferred to later phases. The MVP+1 extension (§18) adds two of them: `AUTHENTICATION_EVENT` and the token-exchange bootstrap form of `EXECUTION_STARTED`.
+`AUTHORIZATION_DECISION` and `CAPABILITY_INVOKED` are required for the primary capability-governance flow. `RUNTIME_EFFECT` is optional. Authentication, FIDO, lifecycle, correlation-backfill, delegation, intent, approval, and transition events are deferred to later phases. The MVP+1 extension (§18) adds three of them: `AUTHENTICATION_EVENT`, `FIDO_CEREMONY`, and the token-exchange bootstrap form of `EXECUTION_STARTED`.
 
 These requirements intentionally match the corresponding event-kind schemas in the full design. The MVP narrows the catalog; it does not define weaker versions of the retained event kinds. **Producers sign the capability *facts*, not the governance label.** An `AUTHORIZATION_DECISION` signs a singular `decision` (`{action, resource_type, outcome}`) and a `CAPABILITY_INVOKED` signs a singular `invocation` (`{action, resource_type, outcome}`) — the concrete Cedar action and resource *type* (never a resource id), one record per call. An atomic batch evaluation MAY instead carry `decisions[]`/`invocations[]`, each entry bearing its own `decision_id`/`invocation_id` and `outcome` with no record-level `outcome`. The governance label **`capability_id` is Lock-derived in the full design** (resolved from the signed `(action, resource_type)` plus `policy_store_id`/`policy_store_version` against a versioned capability mapping that Lock holds as reference data, stored as `capability_resolution` outside the signed assertion — see `design.md`: Capability Resolution). The **MVP defers that resolution and the capability index** (see §13): the MVP records the signed facts so they are forward-compatible, but does not require Lock to resolve `capability_id` or to serve capability-keyed retrieval. `RUNTIME_EFFECT` carries neither a `decision`/`decisions[]` nor an `invocation`/`invocations[]`; its causal link to the invocation is expressed by `parent_record_ids`.
 
@@ -640,7 +640,7 @@ When TRACE is enabled, Lock's configuration document (`/.well-known/lock-server-
 | `event_kind` outside the key's `authorized_event_kinds` | Reject; a key authorized for one event kind cannot sign another. |
 | Invalid signature | Reject (`invalid_signature`); nothing is stored or indexed. |
 | `producer` differs from `producer_chain.producer_id` | Reject. |
-| Missing required execution scope | Reject in the MVP. The MVP+1 extension accepts an `AUTHENTICATION_EVENT` without the execution pair and stores it without `unattributed_flag` (§18.1). |
+| Missing required execution scope | Reject in the MVP. The MVP+1 extension accepts an `AUTHENTICATION_EVENT` or `FIDO_CEREMONY` without the execution pair and stores it without `unattributed_flag` (§18.1). |
 | Missing predecessor in a registered chain | Accept and flag a coverage gap. |
 | Non-genesis record on an unregistered chain | Reject (`chain_not_registered`, §8). |
 | Client not allowed to submit for the signed producer | Reject (`403 producer_not_allowed`). |
@@ -738,27 +738,29 @@ This MVP describes the implemented Lock. The vendor-neutral standard (`govops-tr
 | Profile tag | `tag:jans.io,2026:trace-v1` only | `trace_profiles` lists every accepted tag; vectors use the GovOps tag | D17 |
 | Receipt lookup | Not offered | Optional | D18 |
 | Failed write | A record stays stored when the late-insert race leaves its receipt entry `VOID` (§9, §12). The request fails and the identity stays blocked until an operator acts. | A record that was not acknowledged MUST NOT remain visible (DUR-005), and a resubmission must be a first acceptance | D19 |
-| Missing execution context | Rejected (§7.1, §12), except an MVP+1 `AUTHENTICATION_EVENT`, which is accepted without `unattributed_flag` (§18.1) | Published as `execution_correlation_required: true` | D20 |
+| Missing execution context | Rejected (§7.1, §12), except an MVP+1 `AUTHENTICATION_EVENT` or `FIDO_CEREMONY`, which is accepted without `unattributed_flag` (§18.1) | Published as `execution_correlation_required: true` | D20 |
 
 Conforms without change: strict JSON, per-record bulk results in array order, `409` on a different digest, equivocation stored and flagged, evidence domain derived from the authenticated client with a body value ignored, key validity judged on Lock's clock, and the cryptographic suite. To check in the code: the `record_id` case rule and that `signed_at` is never used for key validity.
 
 ## 18. MVP+1 extension: from authentication to invocation
 
-The implemented Lock extends the MVP so that an investigator can answer two questions from signed evidence: which executions a given person started, and which invocations happened on a given resource in a period, by which agent, and after whose authentication. The answer keeps the person who authenticated apart from the agent that acted. The extension is additive: the MVP event kinds and ingestion rules are unchanged, while identity masking (§18.5) and evidence retention (§18.6) change what the MVP retrieval endpoints return. `design.md` marks the rules below as the MVP+1 profile where it is broader. The Janssen documentation (`docs/janssen-server/lock/trace.md` in the Janssen repository) describes the behavior in detail.
+The implemented Lock extends the MVP so that an investigator can answer two questions from signed evidence: which executions a given person started, and which invocations happened on a given resource in a period, by which agent, and after whose authentication. The answer keeps the person who authenticated apart from the agent that acted. Lock also accepts the FIDO Server's `FIDO_CEREMONY` as session-scoped evidence and serves it by `record_id`. The extension is additive: the MVP event kinds and ingestion rules are unchanged, while identity masking (§18.5) and evidence retention (§18.6) change what the MVP retrieval endpoints return. `design.md` marks the rules below as the MVP+1 profile where it is broader. The Janssen documentation (`docs/janssen-server/lock/trace.md` in the Janssen repository) describes the behavior in detail.
 
 ### 18.1 Event kinds and correlation rule
 
-Producer key registration accepts the two new kinds in `authorized_event_kinds`.
+Producer key registration accepts the three new kinds in `authorized_event_kinds`.
 
 | Event kind | Execution pair | Session pair | Other required content |
 |---|---|---|---|
 | `AUTHENTICATION_EVENT` | Optional, both fields or neither | Required | `event.outcome` (`SUCCESS` or `FAILURE`) and `event.auth_method`; optional `event.acr` and `event.amr[]`; `subject.human_principal` `{issuer, sub}` when the outcome is `SUCCESS`. |
+| `FIDO_CEREMONY` | Optional, both fields or neither | Required | `event.ceremony_type` (`REGISTRATION` or `ASSERTION`) and `event.ceremony_outcome` (`SUCCESS`, `FAILURE` or `ABANDONED`); optional `event.authenticator_attachment`, `event.credential_id_hash`, `event.attestation_format`, `event.aaguid` and `event.mds_status`. |
 | `EXECUTION_STARTED` (bootstrap form only) | Required | Required | `subject.workload_id`; `subject.human_sponsor` `{issuer, sub}`; `event.bootstrap` with `source_token_fingerprint`, `source_token_ref`, `issued_token_ref`, optional `upstream_token_ref`, `initial_capability_constraints`, and `exchange_context` (`grant_type`, `requested_token_type`, `exchange_service_id`). |
 | `AUTHORIZATION_DECISION`, `CAPABILITY_INVOKED`, `RUNTIME_EFFECT` | Required (§7.1) | Optional | Unchanged, except the optional `target` of `CAPABILITY_INVOKED` (below). |
 
-- Both new kinds reject `decision`, `decisions[]`, `invocation`, `invocations[]` and `trace.policy`. Lock checks the shape of the records, not that their claims are true.
+- The three new kinds reject `decision`, `decisions[]`, `invocation`, `invocations[]` and `trace.policy`. `FIDO_CEREMONY` also rejects `tokens`: a ceremony presents no token, and Lock does not inspect `tokens` on this kind, so the rule keeps raw token material out of the store. Lock checks the shape of the records, not that their claims are true.
+- `ceremony_type` and `ceremony_outcome` are matched exactly, including case. Lock does not check the form of the optional `FIDO_CEREMONY` members; the general size limits bound them.
 - `session_id` follows the length limit of `trace_execution_id`. `session_issuer` is an `https` URL (`http` only for `localhost`); the Cedarling custom-issuer URN that `tokens[]` accepts is not accepted, because a session is always issued by an identity provider.
-- An `AUTHENTICATION_EVENT` is session-scoped. Without the execution pair it is stored without `unattributed_flag` and never joins an execution. There is no unattributed-evidence or backfill path.
+- An `AUTHENTICATION_EVENT` or `FIDO_CEREMONY` is session-scoped. Without the execution pair it is stored without `unattributed_flag` and never joins an execution. There is no unattributed-evidence or backfill path. A `FIDO_CEREMONY` is not an `authenticated_by` parent: a bootstrap that names one gets the `authentication` link `conflict` / `wrong_parent_kind` (§18.3).
 - The bootstrap token references use the `tokens[]` entry shape (§7.3), including the rejection of raw JWS or JWE values. `token_type` is producer-defined and never compared. Lock does not add them to the token index.
 - `relationship_type: "authenticated_by"` is accepted only on `EXECUTION_STARTED`, at most once per record. It names the `AUTHENTICATION_EVENT` the bootstrap is based on. Lock does not look the parent up at ingestion, because it can arrive later.
 - `CAPABILITY_INVOKED` may carry `trace.event.target` `{resource_type, resource_id}`, non-empty strings of at most 512 characters each. It is allowed only with the singular `invocation`, and `target.resource_type` must equal `invocation.resource_type`. The rule that rejects a `resource_id` inside the `invocation` fact is unchanged. Within one evidence domain the pair `(resource_type, resource_id)` must name one resource: `target` has no service member, so services that can use the same pair need their own namespace in `resource_type` or separate evidence domains (`design.md`: Composite Identities). Lock does not interpret the form of `resource_id` and matches it exactly.
@@ -767,7 +769,7 @@ Producer key registration accepts the two new kinds in `authorized_event_kinds`.
 
 | Index | Key | Written for |
 |---|---|---|
-| Session | `(evidence_domain_id, session_issuer, session_id)` | Every record that carries the session pair. No endpoint reads it yet. |
+| Session | `(evidence_domain_id, session_issuer, session_id)` | Every record that carries the session pair, including every `AUTHENTICATION_EVENT` and `FIDO_CEREMONY`. No endpoint reads it yet: a `FIDO_CEREMONY` is read by its `record_id` (§11.3). |
 | Initiator | `(evidence_domain_id, human_sponsor.issuer, human_sponsor.sub)` | Bootstrap `EXECUTION_STARTED` records only, so the initiator stays separate from other participants of the session. |
 | Resource | `(evidence_domain_id, target.resource_type, target.resource_id)` | `CAPABILITY_INVOKED` records that carry `target`. |
 
@@ -804,7 +806,7 @@ The period and the order of both queries use the `signed_at` of the bootstrap or
 
 ### 18.5 Human identities in `trace.readonly` responses
 
-`restrictHumanIdentityForReadonly` (default `true`, also when the key is absent after an upgrade) restricts record retrieval by ID, the policy search, the execution lookup and their gRPC methods for a caller whose token holds neither `trace.investigate` nor `trace.admin`. A record whose assertion has a non-null `human_principal` or `human_sponsor` at any depth, or does not parse, is returned without `assertion` and `assertion_raw`, with `restricted: true`; it keeps `producer_id`, `record_id`, `content_digest`, `verification` and `ingestion`. Where the member is an object with a textual `issuer` and `sub`, the entry carries it with the `issuer` unchanged and the `sub` replaced by a pseudonym (`sub_masked: true`): the lowercase hex SHA-256 of the JCS array `["hsub", evidence_domain_id, issuer, sub]`. It is stable for one person within an evidence domain and differs from the initiator key. It is unsalted, so it hides a `sub` from reading, not from a dictionary attack. With the setting `false`, every `trace.readonly` caller gets the full response. The investigation queries are not affected.
+`restrictHumanIdentityForReadonly` (default `true`, also when the key is absent after an upgrade) restricts record retrieval by ID, the policy search, the execution lookup and their gRPC methods for a caller whose token holds neither `trace.investigate` nor `trace.admin`. A record whose assertion has a non-null `human_principal` or `human_sponsor` at any depth, or does not parse, is returned without `assertion` and `assertion_raw`, with `restricted: true`; it keeps `producer_id`, `record_id`, `content_digest`, `verification` and `ingestion`. Where the member is an object with a textual `issuer` and `sub`, the entry carries it with the `issuer` unchanged and the `sub` replaced by a pseudonym (`sub_masked: true`): the lowercase hex SHA-256 of the JCS array `["hsub", evidence_domain_id, issuer, sub]`. It is stable for one person within an evidence domain and differs from the initiator key. It is unsalted, so it hides a `sub` from reading, not from a dictionary attack. A `FIDO_CEREMONY` without `human_principal` or `human_sponsor`, the form the FIDO Server sends, is returned in full, including `session_id` and `credential_id_hash`; the hash is a pseudonym that links the ceremonies of one credential. With the setting `false`, every `trace.readonly` caller gets the full response. The investigation queries are not affected.
 
 ### 18.6 Evidence retention
 
@@ -817,7 +819,7 @@ The period and the order of both queries use the `signed_at` of the bootstrap or
 
 ### 18.7 Not in the extension
 
-- Unattributed evidence, `CORRELATION_ASSERTED`, and `FIDO_CEREMONY`.
+- Unattributed evidence and `CORRELATION_ASSERTED`.
 - gRPC versions of the investigation queries, and an endpoint that reads the session index.
 - Rebuilding the session, initiator and resource indexes from stored records.
 - Evidence retention per evidence domain, and deleting tombstones or receipt entries (this needs signed receipt checkpoints).
